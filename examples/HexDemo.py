@@ -1,3 +1,4 @@
+from PyHierarchicalTsetlinMachineCUDA.runs import add_run_arguments, fit_run_groups
 from PyHierarchicalTsetlinMachineCUDA.tm import TsetlinMachine
 import numpy as np
 from time import time
@@ -7,7 +8,7 @@ import argparse
 def default_args(**kwargs):
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", default=10, type=int)
-    parser.add_argument("--runs", default=10, type=int)
+    add_run_arguments(parser, default_runs=10)
     parser.add_argument("--number-of-clauses", default=2000, type=int)
     parser.add_argument("--T", default=9000, type=int)
     parser.add_argument("--s", default=44.0, type=float)
@@ -38,7 +39,7 @@ Y_test = data[int(len(data)*0.8):,-1]
 
 f = open("hex_statistics_%d_%d_%.2f_%d_%d_%d_%d_%d_%d_%d.txt" % (args.number_of_clauses, args.T, args.s, args.number_of_state_bits, args.vanilla, args.and_group_normalization, args.constant_update_p, args.binary_inference, args.number_of_alternatives, args.no_clipping), "w")
 
-for r in range(args.runs):
+def make_model(run):
     seed = np.random.randint(10000)
 
     if args.vanilla:
@@ -78,21 +79,19 @@ for r in range(args.runs):
                 (tm.AND_GROUP, 4)
             )
         )
+    return tsetlin_machine
 
-    print("\nAccuracy over %d epochs:\n" % (args.epochs))
-    for e in range(args.epochs):
-        start_training = time()
-        for b in range(10):
-            tsetlin_machine.fit(X_train[b*len(Y_train)//10:(b+1)*len(Y_train)//10], Y_train[b*len(Y_train)//10:(b+1)*len(Y_train)//10])
-        stop_training = time()
 
+for e, training_time, group in fit_run_groups(make_model, X_train, Y_train, args.runs, args.epochs, concurr_runs=args.concurr_runs, batches=10):
+    for r, tsetlin_machine in group:
+        print("#%d/%d Group Training Time: %.2fs" % (r+1, e+1, training_time), end=" ", flush=True)
         start_testing = time()
         result_testing = 100*(tsetlin_machine.predict(X_test) == Y_test).mean()
         stop_testing = time()
+        print("Testing Accuracy: %.2f%% Testing Time: %.2fs" % (result_testing, stop_testing-start_testing))
 
         #result_training = 100*(tsetlin_machine.predict(X_train) == Y_train).mean()
 
-        print("#%d/%d Testing Accuracy: %.2f%% Training Time: %.2fs Testing Time: %.2fs" % (r+1, e+1, result_testing, stop_training-start_training, stop_testing-start_testing))
         f.write("%d %d %.2f\n" % (r, e, result_testing))
         f.flush()
 

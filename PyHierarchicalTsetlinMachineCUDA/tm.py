@@ -132,12 +132,20 @@ class _FlatTrainer:
 			0, ctypes.c_void_p(stream.handle), params)
 
 
-def _train_group(pending):
+def _train_group(pending, *, allow_partial=False):
 	# All encoding and uploads precede training. Keep each learner's
 	# buffers alive until its independent stream has completed.
-	ready = cuda.Event()
-	ready.record()
-	streams = [cuda.Stream(flags=1) for _ in pending]
+	# Only allocation failures before the first launch are safe to retry.
+	while True:
+		try:
+			ready = cuda.Event()
+			ready.record()
+			streams = [cuda.Stream(flags=1) for _ in pending]
+			break
+		except cuda.MemoryError:
+			if not allow_partial or len(pending) == 1:
+				raise
+			del pending[len(pending) // 2:]  # Release the deferred uploads.
 	try:
 		for (tm, X, Y, rows, completed), stream in zip(pending, streams):
 			stream.wait_for_event(ready)
@@ -152,6 +160,7 @@ def _train_group(pending):
 		tm.clause_sweep_range_distribution[-1] = count[0]
 		tm._train_rows(X, Y, rows, int(count[0]))
 	pending.clear()
+	return len(streams)
 
 
 class CommonTsetlinMachine():
@@ -1316,7 +1325,7 @@ class MultiClassTsetlinMachine:
 	def print_hierarchy(self, print_ta_state=False):
 		for i in range(self.number_of_outputs):
 			print("\nCLASS %d\n" % (i,))
-			self.tms[i].print_hierarchy(print_ta_state = print_ta_state)
+			self.tms[i].print_hierarchy(add_ta_state=print_ta_state)
 
 	def load(self, state_dict: dict):
 		# To be updated
@@ -1591,9 +1600,11 @@ class TsetlinMachineChain:
 		}
 
 	def print_hierarchy(self, print_ta_state=False):
-		for i in range(self.number_of_outputs):
-			print("\nCLASS %d\n" % (i,))
-			self.tms[i].print_hierarchy(print_ta_state = print_ta_state)
+		for i, machine in enumerate(self.tms):
+			if machine.first:
+				continue
+			print("\nMACHINE %d\n" % (i,))
+			machine.print_hierarchy(add_ta_state=print_ta_state)
 
 	def load(self, state_dict: dict):
 		self.number_of_outputs = state_dict['number_of_outputs']

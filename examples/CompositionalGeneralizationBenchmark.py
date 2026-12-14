@@ -18,6 +18,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+from PyHierarchicalTsetlinMachineCUDA.runs import add_run_arguments, fit_run_groups
 from PyHierarchicalTsetlinMachineCUDA.tm import TsetlinMachine
 import numpy as np
 from time import time
@@ -70,7 +71,7 @@ def unique_statistics(train, test):
 def default_args(**kwargs):
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--epochs", default=250, type=int)
-	parser.add_argument("--runs", default=100, type=int)
+	add_run_arguments(parser, default_runs=100)
 	parser.add_argument("--number-of-clauses", default=4, type=int)
 	parser.add_argument("--number-of-state-bits", default=8, type=int)
 	parser.add_argument("--number-of-examples", default=10000, type=int)
@@ -270,7 +271,7 @@ if args.hierarchical_rotations:
 		axis=1
 	)
 
-for r in range(args.runs):
+def make_model(run):
 	seed = rng_run.integers(10000)
 
 	if args.vanilla:
@@ -380,25 +381,35 @@ for r in range(args.runs):
 				(tm.AND_GROUP, sequence_length)
 			)
 		)
+	return tsetlin_machine
 
-	print("\nAccuracy over %d epochs:\n" % (args.epochs))
 
-	max_held_out_results_combined = 0.0
-	for e in range(args.epochs):
-		if args.resample:
-			sample_indices = rng_resample.choice(X_train.shape[0], size=X_train.shape[0], replace=True)
-		elif args.shuffle:
-			sample_indices = rng_resample.permutation(X_train.shape[0])
-		else:
-			sample_indices = np.arange(X_train.shape[0])
+def training_epochs():
+	if not (args.shuffle or args.resample):
+		yield from fit_run_groups(make_model, X_train, Y_train, args.runs, args.epochs, concurr_runs=args.concurr_runs)
+		return
 
-		start_training = time()
-		tsetlin_machine.fit(X_train[sample_indices], Y_train[sample_indices])
-		stop_training = time()
+	# Sampling uses one RNG in run order. Preserve its original draw sequence.
+	for r in range(args.runs):
+		model = make_model(r)
+		for e in range(args.epochs):
+			if args.resample:
+				indices = rng_resample.choice(len(X_train), size=len(X_train), replace=True)
+			else:
+				indices = rng_resample.permutation(len(X_train))
+			start = time()
+			model.fit(X_train[indices], Y_train[indices])
+			yield e, time() - start, [(r, model)]
 
+
+best_held_out = [0.0] * args.runs
+for e, training_time, group in training_epochs():
+	for r, tsetlin_machine in group:
+		print("#%d/%d Group training: %.2fs" % (r+1, e+1, training_time), end=" ", flush=True)
 		start_testing = time()
 		Y_test_pred = tsetlin_machine.predict(X_test)
 		stop_testing = time()
+		print("Testing time: %.2fs" % (stop_testing-start_testing,))
 
 		result_test = 100*accuracy_score(Y_test, Y_test_pred)
 		result_test_held_out_permutations = 100 * (Y_test_pred[permutations_held_out_from_training] == Y_test[permutations_held_out_from_training]).mean()
@@ -438,10 +449,6 @@ for r in range(args.runs):
 		
 		print()
 
-		print("Testing time: %.2fs" % (stop_testing-start_testing,))
-		print("Training time: %.2fs" % (stop_training-start_training,))
-
-		print()
 
 		if args.extended_statistics:
 			clause_precision_test = tsetlin_machine.clause_precision(X_test, Y_test)
@@ -550,7 +557,7 @@ for r in range(args.runs):
 
 			print()
 
-		if args.write_hierarchy_to_file and max_held_out_results_combined <= result_test_held_out_permutations * result_test_held_out_synonym_sequences:
+		if args.write_hierarchy_to_file and best_held_out[r] <= result_test_held_out_permutations * result_test_held_out_synonym_sequences:
 			if args.extended_statistics:
 				tsetlin_machine.write_hierarchy_to_file(f_hierarchy, add_ta_state=True, precision_recall = (clause_precision_test, clause_recall_test))
 			else:
@@ -567,7 +574,7 @@ for r in range(args.runs):
 			f_hierarchy.flush()
 			os.fsync(f_hierarchy.fileno())
 
-			max_held_out_results_combined = result_test_held_out_permutations * result_test_held_out_synonym_sequences
+			best_held_out[r] = result_test_held_out_permutations * result_test_held_out_synonym_sequences
 
 		if args.extended_statistics:
 			f_statistics.write("%d %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n" %

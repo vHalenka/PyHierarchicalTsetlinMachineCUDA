@@ -1,3 +1,4 @@
+from PyHierarchicalTsetlinMachineCUDA.runs import add_run_arguments, fit_run_groups
 from PyHierarchicalTsetlinMachineCUDA.tm import TsetlinMachine
 import numpy as np
 from time import time
@@ -7,7 +8,7 @@ import argparse
 def default_args(**kwargs):
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--epochs", default=1000, type=int)
-	parser.add_argument("--runs", default=10, type=int)
+	add_run_arguments(parser, default_runs=10)
 	parser.add_argument("--number-of-clauses", default=32, type=int)
 	parser.add_argument("--number-of-state-bits", default=7, type=int)
 	parser.add_argument("--T", default=250, type=int)
@@ -40,7 +41,7 @@ Y_test = test_data[:,-1]
 
 f = open("noisy_parity_statistics_%d_%d_%.2f_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d.txt" % (args.number_of_clauses, args.T, args.s, args.number_of_state_bits, args.vanilla, args.and_group_normalization, args.constant_update_p, args.binary_inference, args.number_of_alternatives_1, args.number_of_alternatives_2, args.no_clipping, args.epochs, args.literal_budget), "w")
 
-for r in range(args.runs):
+def make_model(run):
 	seed = np.random.randint(10000)
 	if args.vanilla:
 		tsetlin_machine = TsetlinMachine(
@@ -82,21 +83,18 @@ for r in range(args.runs):
 				(tm.AND_GROUP, 2)
 			)
 		)
+	return tsetlin_machine
 
-	print("\nAccuracy over %d epochs:\n" % (args.epochs,))
 
-	for e in range(args.epochs):
-		start_training = time()
-		tsetlin_machine.fit(X_train, Y_train)
-		stop_training = time()
-
+for e, training_time, group in fit_run_groups(make_model, X_train, Y_train, args.runs, args.epochs, concurr_runs=args.concurr_runs):
+	for r, tsetlin_machine in group:
+		print("\n#%d/%d Group training: %.2fs" % (r+1, e+1, training_time), end=" ", flush=True)
 		start_testing = time()
 		result = 100*(tsetlin_machine.predict(X_test) == Y_test).mean()
 		stop_testing = time()
+		print("Accuracy: %.2f%% Testing: %.2fs" % (result, stop_testing-start_testing))
 
 		tsetlin_machine.print_hierarchy()
-
-		print("\n#%d/%d Accuracy: %.2f%% Training: %.2fs Testing: %.2fs" % (r+1, e+1, result, stop_training-start_training, stop_testing-start_testing))
 
 		f.write("%d %d %.2f\n" % (r, e, result))
 		f.flush()

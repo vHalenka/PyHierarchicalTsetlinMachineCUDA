@@ -1,3 +1,4 @@
+from PyHierarchicalTsetlinMachineCUDA.runs import add_run_arguments, fit_run_groups
 from PyHierarchicalTsetlinMachineCUDA.tm import TsetlinMachine
 import numpy as np
 from time import time
@@ -7,7 +8,7 @@ import argparse
 def default_args(**kwargs):
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--epochs", default=10, type=int)
-	parser.add_argument("--runs", default=10, type=int)
+	add_run_arguments(parser, default_runs=10)
 	parser.add_argument("--number-of-clauses", default=2, type=int)
 	parser.add_argument("--number-of-state-bits", default=8, type=int)
 	parser.add_argument("--number-of-irrelevant-features", default=1, type=int)
@@ -99,10 +100,10 @@ for i in range(args.number_of_testing_examples):
 
 f = open("and_of_xors_statistics_%d_%d_%.2f_%d_%d_%d_%d_%d_%d_%d_%.2f_%d_%d.txt" % (args.number_of_clauses, args.T, args.s, args.number_of_state_bits, args.vanilla, args.and_group_normalization, args.constant_update_p, args.binary_inference, args.number_of_alternatives, args.number_of_irrelevant_features, args.noise, args.number_of_ands, args.no_clipping), "w")
 
-for r in range(args.runs):
+def make_model(run):
 	if not args.vanilla:
 		tsetlin_machine = TsetlinMachine(
-			args.number_of_clauses * (2 +  args.number_of_irrelevant_features) * args.number_of_alternatives * args.number_of_ands / ((2 + args.number_of_irrelevant_features) * args.number_of_ands),
+			args.number_of_clauses * args.number_of_alternatives,
 			args.T,
 			args.s,
 			binary_inference=args.binary_inference,
@@ -135,21 +136,21 @@ for r in range(args.runs):
 			),
 			seed=np.random.randint(np.iinfo(np.int32).max)
 		)
+	return tsetlin_machine
 
-	for e in range(args.epochs):
-		start_training = time()
-		tsetlin_machine.fit(X_train, Y_train)
-		stop_training = time()
 
+for e, training_time, group in fit_run_groups(make_model, X_train, Y_train, args.runs, args.epochs, concurr_runs=args.concurr_runs):
+	for r, tsetlin_machine in group:
+		print("#%d/%d Group training: %.2fs" % (r+1, e+1, training_time), end=" ", flush=True)
 		start_testing = time()
 		result = 100*(tsetlin_machine.predict(X_test) == Y_test).mean()
 		stop_testing = time()
-
-		print("#%d/%d Accuracy: %.2f%% Training: %.2fs Testing: %.2fs" % (r+1, e+1, result, stop_training-start_training, stop_testing-start_testing))
+		print("Accuracy: %.2f%% Testing: %.2fs" % (result, stop_testing-start_testing))
 
 		f.write("%d %d %.2f\n" % (r, e, result))
 		f.flush()
 
-	tsetlin_machine.print_hierarchy(print_ta_state=True)
+		if e == args.epochs - 1:
+			tsetlin_machine.print_hierarchy(add_ta_state=True)
 
 f.close()
